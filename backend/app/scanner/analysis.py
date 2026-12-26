@@ -1,0 +1,185 @@
+"""Pure HTML and scoring logic. No network access, so it is easy to test."""
+
+from urllib.parse import urljoin, urlsplit
+
+from bs4 import BeautifulSoup
+
+SECURITY_HEADERS = {
+    "strict-transport-security": "Add a Strict-Transport-Security header to force HTTPS.",
+    "content-security-policy": "Add a Content-Security-Policy header to limit script and resource sources.",
+    "x-content-type-options": "Add 'X-Content-Type-Options: nosniff'.",
+    "x-frame-options": "Add 'X-Frame-Options: DENY' or a CSP frame-ancestors directive.",
+}
+
+
+def same_host(a: str, b: str) -> bool:
+    return urlsplit(a).hostname == urlsplit(b).hostname
+
+
+def analyze_html(base_url: str, html: str) -> dict:
+    soup = BeautifulSoup(html, "lxml")
+    title = (soup.title.string or "").strip() if soup.title else ""
+    meta_desc_tag = soup.find("meta", attrs={"name": "description"})
+    meta_description = (meta_desc_tag.get("content") or "").strip() if meta_desc_tag else ""
+    canonical_tag = soup.find("link", rel=lambda v: v and "canonical" in [x.lower() for x in (v if isinstance(v, list) else [v])])
+    canonical = urljoin(base_url, canonical_tag["href"]) if canonical_tag and canonical_tag.get("href") else ""
+
+    links: list[str] = []
+    for a in soup.find_all("a", href=True):
+        href = a["href"].strip()
+        if not href or href.startswith(("#", "mailto:", "tel:", "javascript:", "data:")):
+            continue
+        absolute = urljoin(base_url, href)
+        if urlsplit(absolute).scheme in ("http", "https"):
+            links.append(absolute)
+
+    resources: list[str] = []
+    for tag, attr in (("img", "src"), ("script", "src")):
+        for el in soup.find_all(tag, **{attr: True}):
+            resources.append(urljoin(base_url, el[attr].strip()))
+    for el in soup.find_all("link", rel=True, href=True):
+        rels = el["rel"] if isinstance(el["rel"], list) else [el["rel"]]
+        if any(r.lower() == "stylesheet" for r in rels):
+            resources.append(urljoin(base_url, el["href"].strip()))
+
+    def unique(items: list[str]) -> list[str]:
+        seen, out = set(), []
+        for item in items:
+            if item not in seen:
+                seen.add(item)
+                out.append(item)
+        return out
+
+    links = unique(links)
+    resources = unique(resources)
+    return {
+        "title": title,
+        "meta_description": meta_description,
+        "canonical": canonical,
+        "h1_count": len(soup.find_all("h1")),
+        "links": links,
+        "resources": resources,
+    }
+
+
+def classify_status(status: int | None, error: str | None, had_redirect: bool) -> str:
+    """Classification per the SKY spec. 401/403/429 are never labelled broken."""
+    if error:
+        if error == "timeout":
+            return "timeout"
+        if error.startswith("blocked") or error.startswith("dns") or error.startswith("connection") or error == "redirect loop detected":
+            return "broken" if not error.startswith("blocked") else "unknown"
+        return "unknown"
+    if status is None:
+        return "unknown"
+    if 200 <= status < 300:
+        return "redirected" if had_redirect else "healthy"
+    if 300 <= status < 400:
+        return "unknown"
+    if status in (401, 403):
+        return "forbidden"
+    if status == 429:
+        return "rate_limited"
+    if status in (404, 410) or status >= 500:
+        return "broken"
+    return "unknown"
+
+
+CATEGORY_WEIGHTS = {"availability": 30, "links_http": 25, "ssl_security": 20, "performance": 15, "seo": 10}
+
+
+def compute_score(facts: dict) -> dict:
+    """Weighted 0-100 score built only from measured categories.
+
+    facts keys (None = not measured):
+      homepage_up: bool | None
+      homepage_status: int | None
+      links_checked: int | None
+      broken_links: int
+      https: bool | None
+      tls_valid: bool | None
+      days_to_expiry: int | None
+      missing_security_headers: int | None   (out of 4)
+      response_ms: float | None
+      seo_passed: int | None                 (out of 5)
+    """
+    parts: dict[str, float | None] = {}
+
+    up = facts.get("homepage_up")
+    parts["availability"] = None if up is None else (100.0 if up else 0.0)
+
+    checked = facts.get("links_checked")
+    if checked is None:
+        parts["links_http"] = None
+    else:
+        penalty = facts.get("broken_links", 0) * 10
+        if facts.get("homepage_status") and facts["homepage_status"] >= 500:
+            penalty += 25
+        parts["links_http"] = max(0.0, 100.0 - penalty)
+
+    https = facts.get("https")
+    if https is None:
+        parts["ssl_security"] = None
+    else:
+        pieces = []
+        if https is False:
+            pieces.append(0.0)
+        else:
+            tls_valid = facts.get("tls_valid")
+            days = facts.get("days_to_expiry")
+            if tls_valid is None:
+                pieces.append(None)
+            elif not tls_valid or days is None:
+                pieces.append(0.0)
+            elif days >= 30:
+                pieces.append(100.0)
+            elif days >= 14:
+                pieces.append(60.0)
+            elif days > 0:
+                pieces.append(30.0)
+            else:
+                pieces.append(0.0)
+        missing = facts.get("missing_security_headers")
+        if missing is not None:
+            pieces.append(max(0.0, 100.0 - 25.0 * missing))
+        measured = [p for p in pieces if p is not None]
+        parts["ssl_security"] = sum(measured) / len(measured) if measured else None
+
+    ms = facts.get("response_ms")
+    if ms is None:
+        parts["performance"] = None
+    elif ms <= 500:
+        parts["performance"] = 100.0
+    elif ms <= 1500:
+        parts["performance"] = 70.0
+    elif ms <= 3000:
+        parts["performance"] = 40.0
+    else:
+        parts["performance"] = 10.0
+
+    seo = facts.get("seo_passed")
+    parts["seo"] = None if seo is None else seo / 5 * 100.0
+
+    measured_weight = sum(CATEGORY_WEIGHTS[k] for k, v in parts.items() if v is not None)
+    if measured_weight == 0:
+        overall = None
+    else:
+        overall = round(sum(CATEGORY_WEIGHTS[k] * v for k, v in parts.items() if v is not None) / measured_weight, 1)
+    return {
+        "overall": overall,
+        "categories": {k: (None if v is None else round(v, 1)) for k, v in parts.items()},
+        "weights": CATEGORY_WEIGHTS,
+        "provisional": any(v is None for v in parts.values()),
+    }
+
+
+def uptime_summary(results: list[bool]) -> dict:
+    total = len(results)
+    if total == 0:
+        return {"percent": None, "checks": 0, "note": "No uptime observations yet."}
+    up = sum(1 for r in results if r)
+    return {
+        "percent": round(up / total * 100, 3),
+        "checks": total,
+        "note": f"Based on {total} observed checks. Uptime reflects only the moments SKY checked.",
+    }

@@ -1,0 +1,21 @@
+# Render Blueprint: API service and a placeholder worker.
+# Set secrets in the Render dashboard, never in this file.
+services:
+  - type: web
+    name: sky-api
+    runtime: python
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.7"
+      - key: DATABASE_URL
+        sync: false          # Neon PostgreSQL connection string (postgresql+psycopg://...)
+      - key: JWT_SECRET
+        generateValue: true
+      - key: CORS_ORIGINS
+        sync: false          # your Vercel URL, e.g. https://sky.vercel.app
+      - key: FREE_PLAN_WEBSITE_LIMIT
+        value: "1"
