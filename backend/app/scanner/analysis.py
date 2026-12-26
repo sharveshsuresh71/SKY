@@ -183,3 +183,71 @@ def uptime_summary(results: list[bool]) -> dict:
         "checks": total,
         "note": f"Based on {total} observed checks. Uptime reflects only the moments SKY checked.",
     }
+
+
+PAGE_CHECKS = ("title", "meta_description", "canonical", "h1")
+EVIDENCE_LIMIT = 10
+
+
+def seo_checks(pages: dict[str, dict], base: str, robots_ok: bool, sitemap_ok: bool) -> dict:
+    """SEO and metadata checks across every crawled HTML page.
+
+    Score: 80% page-level pass rate (each page, each check), 20% site-level
+    (robots.txt and sitemap.xml). Returned as points out of 5 so the weighted
+    scorer keeps its existing scale. None means nothing could be measured."""
+    if not pages:
+        return {"score_points": None, "issues": []}
+    failing: dict[str, list[str]] = {c: [] for c in PAGE_CHECKS}
+    for url, p in pages.items():
+        if not p.get("title"):
+            failing["title"].append(url)
+        if not p.get("meta_description"):
+            failing["meta_description"].append(url)
+        if not p.get("canonical"):
+            failing["canonical"].append(url)
+        if p.get("h1_count", 0) != 1:
+            failing["h1"].append(url)
+    n = len(pages)
+    page_fraction = 1 - sum(len(v) for v in failing.values()) / (n * len(PAGE_CHECKS))
+    site_fraction = (int(robots_ok) + int(sitemap_ok)) / 2
+    points = round((0.8 * page_fraction + 0.2 * site_fraction) * 5, 3)
+
+    issues: list[dict] = []
+
+    def add(key: str, severity: str, title: str, urls: list[str], detail: str, fix: str, extra: dict | None = None) -> None:
+        issues.append({
+            "key": key, "category": "seo", "severity": severity, "title": title,
+            "affected_url": urls[0], "source_url": urls[0], "detail": detail,
+            "evidence": {"pages": urls[:EVIDENCE_LIMIT], "page_count": len(urls), **(extra or {})},
+            "fix": fix,
+        })
+
+    if failing["title"]:
+        add("seo:title-missing", "medium", f"Missing page title on {len(failing['title'])} page(s)",
+            failing["title"], "These pages have no <title> element.",
+            "Add a unique, descriptive <title> to the head of each page.")
+    if failing["meta_description"]:
+        add("seo:meta-description-missing", "low", f"Missing meta description on {len(failing['meta_description'])} page(s)",
+            failing["meta_description"], "These pages have no meta description.",
+            'Add <meta name="description" content="..."> with a short summary of each page.')
+    if failing["canonical"]:
+        add("seo:canonical-missing", "low", f"Missing canonical link on {len(failing['canonical'])} page(s)",
+            failing["canonical"], "These pages have no rel=canonical link.",
+            'Add <link rel="canonical" href="..."> pointing at the preferred URL of each page.')
+    if failing["h1"]:
+        add("seo:h1", "low", f"{len(failing['h1'])} page(s) without exactly one H1 heading",
+            failing["h1"], "A page should have one H1 that describes its main topic.",
+            "Use exactly one <h1> per page.")
+
+    by_title: dict[str, list[str]] = {}
+    for url, p in pages.items():
+        if p.get("title"):
+            by_title.setdefault(p["title"].strip().lower(), []).append(url)
+    dupes = [urls for urls in by_title.values() if len(urls) > 1]
+    if dupes:
+        flat = [u for group in dupes for u in group]
+        add("seo:duplicate-title", "low", f"Duplicate page titles on {len(flat)} page(s)", flat,
+            "Several pages share the same title, which weakens search snippets.",
+            "Give each page a unique title that describes its content.",
+            {"groups": len(dupes)})
+    return {"score_points": points, "issues": issues}

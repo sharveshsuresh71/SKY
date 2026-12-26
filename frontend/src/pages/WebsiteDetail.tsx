@@ -1,7 +1,7 @@
 import { useParams, Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { api, ApiError } from "../lib/api";
+import { api, ApiError, downloadFile } from "../lib/api";
 import { Empty, ErrorBox, Loading } from "../components/States";
 
 type Scan = {
@@ -11,8 +11,29 @@ type ScanDetail = {
   id: string; status: string; error: string | null; health_score: number | null; provisional: boolean;
   score_breakdown: { categories: Record<string, number | null>; provisional: boolean } | null;
   links: { source_url: string; destination_url: string; kind: string; status_code: number | null; classification: string; error: string | null }[];
+  coverage?: { full: boolean; truncated: boolean; pages_crawled: number };
+  progress?: { pages_checked: number; pages_queued: number; links_checked: number; links_pending: number };
+  phase?: string;
   issues: { id: string; title: string; severity: string; status: string; affected_url: string; detail: string; recommended_fix: string }[];
 };
+
+function UptimeSettings({ siteId }: { siteId: string }) {
+  const qc = useQueryClient();
+  const [minutes, setMinutes] = useState(60);
+  const save = useMutation({
+    mutationFn: () => api(`/api/websites/${siteId}`, { method: "PATCH", body: JSON.stringify({ uptime_interval_minutes: minutes }) }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["website", siteId] }),
+  });
+  return (
+    <div className="row gap">
+      <label>Uptime check interval (minutes)
+        <input type="number" min={1} value={minutes} onChange={(e) => setMinutes(Number(e.target.value))} />
+      </label>
+      <button className="btn secondary small" onClick={() => save.mutate()} disabled={save.isPending}>Save interval</button>
+      {save.error && <span className="form-error">{(save.error as ApiError).message}</span>}
+    </div>
+  );
+}
 
 const CATEGORY_LABELS: Record<string, string> = {
   availability: "Availability", links_http: "Links & HTTP", ssl_security: "SSL & security",
@@ -74,10 +95,42 @@ export default function WebsiteDetail() {
         </Empty>
       )}
 
-      {running && <Loading label="Scan in progress" />}
+      {running && (
+        <div className="panel" role="status" aria-live="polite">
+          <strong>Scanning the full site…</strong>
+          <p className="muted small">
+            Pages checked {detail.data?.progress?.pages_checked ?? 0}, queued {detail.data?.progress?.pages_queued ?? 0} ·
+            links checked {detail.data?.progress?.links_checked ?? 0}, pending {detail.data?.progress?.links_pending ?? 0}.
+            Large sites take longer; you can leave this page and come back.
+          </p>
+        </div>
+      )}
+
+      <section className="panel">
+        <h2>Monitoring</h2>
+        <UptimeSettings siteId={id} />
+        <div className="row gap">
+          <button className="btn secondary small" onClick={async () => { await api(`/api/websites/${id}/uptime-check`, { method: "POST" }); }}>Check uptime now</button>
+          <a className="btn secondary small" href="#" onClick={(e) => { e.preventDefault(); downloadFile(`/api/websites/${id}/report.csv`, `sky-${site.data?.host ?? "site"}.csv`).catch((x) => alert(x.message)); }}>Download CSV</a>
+          {latest?.status === "completed" && (
+            <a className="btn secondary small" href="#" onClick={(e) => { e.preventDefault(); downloadFile(`/api/scans/${latest.id}/report.pdf`, `sky-report.pdf`).catch((x) => alert(x.message)); }}>Download PDF report</a>
+          )}
+        </div>
+      </section>
 
       {detail.data?.status === "completed" && (
         <>
+          {detail.data.coverage?.full && (
+            <p className="panel small" role="note">
+              Full coverage: {detail.data.coverage.pages_crawled} reachable page(s) on this site were checked.
+            </p>
+          )}
+          {detail.data.coverage?.truncated && (
+            <p className="panel small" role="note">
+              Coverage limit reached at {detail.data.coverage.pages_crawled} page(s), the platform safety ceiling for a single scan.
+              Results cover those pages only. Contact support if you need this site scanned in full.
+            </p>
+          )}
           <section className="panel">
             <h2>Health score {detail.data.health_score ?? "—"}</h2>
             {detail.data.provisional && (

@@ -1,19 +1,21 @@
 import hashlib
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.auth import get_current_user, membership_for, require_role
-from app.config import settings
-from app.db import SessionLocal, get_db
-from app.models import AuditLog, Issue, Membership, Organization, Scan, ScanLink, UptimeCheck, User, Website, utcnow
+from app.db import get_db
+from app.plans import limits_for
+from app.queue import enqueue
+from app.models import AuditLog, Issue, LinkCheck, Membership, Organization, Scan, UptimeCheck, User, Website, utcnow
 from app.ratelimit import client_key, limit
 from app.schemas import WebsiteIn, WebsiteOut
 from app.scanner.analysis import uptime_summary
 from app.scanner.jobs import run_scan_job
-from app.security.fetcher import safe_fetch
+from app.scanner import pipeline
+from app.scanner.uptime import run_uptime_check
 from app.security.ssrf import UnsafeURL, normalize_url, validate_target
 
 router = APIRouter(prefix="/api", tags=["websites"])
@@ -59,8 +61,9 @@ def add_website(body: WebsiteIn, request: Request, org_id: str = Depends(_org_id
 
     org = db.get(Organization, org_id)
     active = db.query(func.count(Website.id)).filter(Website.organization_id == org_id, Website.deleted_at.is_(None)).scalar() or 0
-    if org.plan == "free" and active >= settings.free_plan_website_limit:
-        raise HTTPException(status.HTTP_402_PAYMENT_REQUIRED, "Your Free plan includes 1 website. Upgrade to add more.")
+    if active >= limits_for(org.plan)["websites"]:
+        raise HTTPException(status.HTTP_402_PAYMENT_REQUIRED,
+                            f"Your {org.plan.title()} plan includes {limits_for(org.plan)['websites']} website(s). Upgrade to add more.")
 
     host = normalized.split("://", 1)[1].split("/", 1)[0].lower()
     existing = db.query(Website).filter_by(organization_id=org_id, url=normalized, deleted_at=None).first()
@@ -99,19 +102,20 @@ def delete_website(site_id: str, user: User = Depends(get_current_user), db: Ses
 
 
 @router.post("/websites/{site_id}/scan", status_code=202)
-def start_scan(site_id: str, background: BackgroundTasks, request: Request,
+def start_scan(site_id: str, request: Request,
                user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     site = _site_or_404(db, site_id)
     m = membership_for(db, user, site.organization_id)
     require_role(m, "developer")
-    limit(client_key(request, f"scan:{user.id}"), max_hits=settings.scan_daily_limit_free, window_seconds=86400)
+    org = db.get(Organization, site.organization_id)
+    limit(f"scan-org:{org.id}", max_hits=limits_for(org.plan)["scans_per_day"], window_seconds=86400)
     running = db.query(Scan).filter(Scan.website_id == site.id, Scan.status.in_(["queued", "running"])).first()
     if running:
         return {"scan_id": running.id, "status": running.status}
     scan = Scan(website_id=site.id, status="queued")
     db.add(scan)
     db.commit()
-    background.add_task(run_scan_job, scan.id)
+    enqueue(run_scan_job, scan.id)
     return {"scan_id": scan.id, "status": "queued"}
 
 
@@ -132,7 +136,7 @@ def get_scan(scan_id: str, user: User = Depends(get_current_user), db: Session =
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Not found.")
     site = _site_or_404(db, scan.website_id)
     membership_for(db, user, site.organization_id)
-    links = db.query(ScanLink).filter_by(scan_id=scan.id).limit(500).all()
+    links = db.query(LinkCheck).filter_by(scan_id=scan.id).order_by(LinkCheck.source_count.desc()).limit(500).all()
     issues = db.query(Issue).filter_by(website_id=site.id).order_by(Issue.severity, Issue.last_seen.desc()).all()
     return {
         "id": scan.id, "website_id": site.id, "status": scan.status, "error": scan.error,
@@ -140,10 +144,18 @@ def get_scan(scan_id: str, user: User = Depends(get_current_user), db: Session =
         "finished_at": scan.finished_at.isoformat() if scan.finished_at else None,
         "homepage_status": scan.homepage_status, "response_ms": scan.response_ms,
         "health_score": scan.health_score, "provisional": scan.provisional,
-        "score_breakdown": scan.score_breakdown, "summary": scan.summary,
-        "links": [{"source_url": l.source_url, "destination_url": l.destination_url, "kind": l.kind,
+        "score_breakdown": scan.score_breakdown,
+        "summary": {k: v for k, v in (scan.summary or {}).items() if k not in ("robots_text", "homepage")},
+        "pages_crawled": scan.pages_crawled,
+        "coverage": {"full": not bool(((scan.summary or {}).get("crawl") or {}).get("truncated")),
+                     "truncated": bool(((scan.summary or {}).get("crawl") or {}).get("truncated")),
+                     "pages_crawled": scan.pages_crawled},
+        "links": [{"source_url": (l.sources or [""])[0], "destination_url": l.dest_url, "kind": l.kind,
                    "status_code": l.status_code, "redirect_to": l.redirect_to, "response_ms": l.response_ms,
-                   "classification": l.classification, "error": l.error} for l in links],
+                   "classification": l.classification, "error": l.error, "linking_pages": l.source_count}
+                  for l in links],
+        "progress": pipeline.progress(db, scan.id),
+        "phase": scan.phase,
         "issues": [{"id": i.id, "category": i.category, "severity": i.severity, "title": i.title,
                     "affected_url": i.affected_url, "source_url": i.source_url, "detail": i.detail,
                     "evidence": i.evidence, "recommended_fix": i.recommended_fix, "status": i.status,
@@ -151,19 +163,38 @@ def get_scan(scan_id: str, user: User = Depends(get_current_user), db: Session =
     }
 
 
-@router.post("/websites/{site_id}/uptime-check")
-def uptime_check(site_id: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    import asyncio
+@router.post("/websites/{site_id}/uptime-check", status_code=202)
+def uptime_check_now(site_id: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     site = _site_or_404(db, site_id)
     m = membership_for(db, user, site.organization_id)
     require_role(m, "developer")
-    result = asyncio.run(safe_fetch(site.url, want_body=False, timeout=10.0))
-    is_up = result.status is not None and 200 <= result.status < 400
-    check = UptimeCheck(website_id=site.id, is_up=is_up, status_code=result.status,
-                        response_ms=result.elapsed_ms, error=result.error)
-    db.add(check)
+    enqueue(run_uptime_check, site.id)
+    return {"queued": True}
+
+
+@router.patch("/websites/{site_id}")
+def update_website(site_id: str, body: dict, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    site = _site_or_404(db, site_id)
+    m = membership_for(db, user, site.organization_id)
+    require_role(m, "developer")
+    org = db.get(Organization, site.organization_id)
+    if "uptime_interval_minutes" in body:
+        minutes = int(body["uptime_interval_minutes"])
+        floor = limits_for(org.plan)["uptime_min_interval"]
+        if minutes < floor:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                                f"Your plan allows uptime checks every {floor} minute(s) or less often.")
+        site.uptime_interval_minutes = minutes
+    if "scan_interval_minutes" in body:
+        site.scan_interval_minutes = max(60, int(body["scan_interval_minutes"]))
+    if "status" in body:
+        if body["status"] not in ("active", "paused"):
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Status must be active or paused.")
+        site.status = body["status"]
+    db.add(AuditLog(organization_id=site.organization_id, user_id=user.id, action="website.updated", target=site.id))
     db.commit()
-    return {"is_up": is_up, "status_code": result.status, "response_ms": result.elapsed_ms, "error": result.error}
+    return {"id": site.id, "status": site.status, "uptime_interval_minutes": site.uptime_interval_minutes,
+            "scan_interval_minutes": site.scan_interval_minutes}
 
 
 @router.get("/websites/{site_id}/uptime")
@@ -206,8 +237,8 @@ def dashboard(org_id: str = Depends(_org_id_from_query), user: User = Depends(ge
         else:
             critical += 1
     open_issues = db.query(func.count(Issue.id)).filter(Issue.website_id.in_(site_ids), Issue.status == "open").scalar() if site_ids else 0
-    broken = db.query(func.count(ScanLink.id)).join(Scan, Scan.id == ScanLink.scan_id).filter(
-        Scan.website_id.in_(site_ids), ScanLink.classification == "broken").scalar() if site_ids else 0
+    broken = db.query(func.count(LinkCheck.id)).join(Scan, Scan.id == LinkCheck.scan_id).filter(
+        Scan.website_id.in_(site_ids), LinkCheck.kind != "resource", LinkCheck.classification == "broken").scalar() if site_ids else 0
     recent_issues = db.query(Issue).filter(Issue.website_id.in_(site_ids)).order_by(Issue.last_seen.desc()).limit(8).all() if site_ids else []
     activity = db.query(AuditLog).filter_by(organization_id=org_id).order_by(AuditLog.created_at.desc()).limit(10).all()
     return {

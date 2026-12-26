@@ -49,6 +49,7 @@ export default function Issues() {
                 <span className={`badge ${i.severity}`}>{i.severity}</span>
               </div>
               <p className="muted small break">{i.affected_url}</p>
+              <Explain issueId={i.id} />
               <div className="row gap">
                 <span className="muted small">{i.status}</span>
                 {i.status === "open" && (
@@ -63,6 +64,36 @@ export default function Issues() {
         </ul>
       )}
       <p className="muted small">Marking an issue resolved sends it for verification. It is confirmed fixed only after a scan no longer finds it.</p>
+    </div>
+  );
+}
+
+function Explain({ issueId }: { issueId: string }) {
+  const [text, setText] = useState<string | null>(null);
+  const [label, setLabel] = useState<string>("");
+  const [busy, setBusy] = useState(false);
+  async function go() {
+    setBusy(true);
+    try {
+      const r = await api<{ explanation: string; label: string }>(`/api/issues/${issueId}/explain`, { method: "POST" });
+      setText(r.explanation);
+      setLabel(r.label);
+    } catch (e) {
+      setText(e instanceof ApiError ? e.message : "Could not generate an explanation.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="stack small">
+      {text === null ? (
+        <button className="btn secondary small" onClick={go} disabled={busy}>{busy ? "Explaining…" : "Explain this issue"}</button>
+      ) : (
+        <>
+          <p>{text}</p>
+          <p className="muted small">{label}</p>
+        </>
+      )}
     </div>
   );
 }

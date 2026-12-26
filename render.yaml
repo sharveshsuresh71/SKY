@@ -1,21 +1,74 @@
-# Render Blueprint: API service and a placeholder worker.
-# Set secrets in the Render dashboard, never in this file.
+# Render Blueprint: API, RQ worker, scheduler, and Redis.
+# Set secrets in the Render dashboard (DATABASE_URL, STRIPE_*, SMTP_*, GROQ_API_KEY...), never in this file.
 services:
   - type: web
     name: sky-api
     runtime: python
     rootDir: backend
     buildCommand: pip install -r requirements.txt
-    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    preDeployCommand: alembic upgrade head
+    # Trust Render's proxy headers so client IPs (used by rate limits) are real, not the proxy's.
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips '*'
     healthCheckPath: /api/health
     envVars:
       - key: PYTHON_VERSION
         value: "3.12.7"
       - key: DATABASE_URL
-        sync: false          # Neon PostgreSQL connection string (postgresql+psycopg://...)
+        sync: false               # Neon: postgresql+psycopg://user:pass@host/db?sslmode=require
       - key: JWT_SECRET
         generateValue: true
       - key: CORS_ORIGINS
-        sync: false          # your Vercel URL, e.g. https://sky.vercel.app
-      - key: FREE_PLAN_WEBSITE_LIMIT
-        value: "1"
+        sync: false               # https://your-app.vercel.app
+      - key: APP_BASE_URL
+        sync: false               # https://your-app.vercel.app
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: sky-redis
+          property: connectionString
+
+  - type: worker
+    name: sky-scan-worker
+    runtime: python
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: python -m app.worker
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.7"
+      - key: DATABASE_URL
+        sync: false
+      - key: JWT_SECRET
+        sync: false
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: sky-redis
+          property: connectionString
+
+  - type: worker
+    name: sky-scheduler
+    runtime: python
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: python -m app.worker scheduler
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.7"
+      - key: DATABASE_URL
+        sync: false
+      - key: JWT_SECRET
+        sync: false
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: sky-redis
+          property: connectionString
+
+databases: []
+
+keyvalues:
+  - name: sky-redis
+    plan: starter
+    ipAllowList: []              # only reachable from services in this blueprint
+    maxmemoryPolicy: noeviction

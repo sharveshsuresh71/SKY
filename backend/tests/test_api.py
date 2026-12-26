@@ -1,15 +1,7 @@
-import os
-import tempfile
-
-os.environ["DATABASE_URL"] = f"sqlite:///{tempfile.mktemp(suffix='.db')}"
-os.environ["JWT_SECRET"] = "test-secret-with-enough-length-0123456789"
 
 from fastapi.testclient import TestClient  # noqa: E402
 
-from app.db import Base, engine  # noqa: E402
 from app.main import app  # noqa: E402
-
-Base.metadata.create_all(bind=engine)
 
 client = TestClient(app)
 PASSWORD = "correct-horse-battery"
