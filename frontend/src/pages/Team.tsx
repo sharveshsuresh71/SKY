@@ -18,7 +18,6 @@ export default function Team() {
     queryFn: () => api<Members>(`/api/members?org_id=${org!.id}`),
     enabled: !!org,
   });
-  const plan = useQuery({ queryKey: ["plan", org?.id], queryFn: () => api<{ plan: string; limits: { members: number } ; usage: { members: number } }>(`/api/plan?org_id=${org!.id}`), enabled: !!org });
   const canManage = org?.role === "owner" || org?.role === "admin";
 
   const invite = useMutation({
@@ -41,9 +40,6 @@ export default function Team() {
   return (
     <div className="stack">
       <h1>Team</h1>
-      {plan.data && (
-        <p className="muted">{plan.data.usage.members} of {plan.data.limits.members} members used on the {plan.data.plan} plan.</p>
-      )}
       {canManage && (
         <form className="panel form-inline" onSubmit={submit}>
           <label>Email<input name="email" type="email" required /></label>

@@ -1,12 +1,9 @@
 import asyncio
-import json
-import time
 
 import pytest
 from fastapi.testclient import TestClient
 
 from app.ai import TemplateProvider
-from app.billing import verify_signature
 from app.db import SessionLocal
 from app.main import app
 from app.models import Issue, Membership, Notification, Organization, Scan, Website, User
@@ -91,52 +88,15 @@ def test_ai_endpoint_returns_labelled_explanation():
     assert "AI-generated" in r.json()["label"]
 
 
-# ---------- billing ----------
 
-def test_stripe_signature_verification():
-    secret = "whsec_test"
-    payload = json.dumps({"id": "evt_1", "type": "x"}).encode()
-    ts = int(time.time())
-    import hashlib, hmac
-    sig = hmac.new(secret.encode(), f"{ts}.".encode() + payload, hashlib.sha256).hexdigest()
-    assert verify_signature(payload, f"t={ts},v1={sig}", secret)
-    assert not verify_signature(payload + b"x", f"t={ts},v1={sig}", secret)           # tampered
-    assert not verify_signature(payload, f"t={ts - 1000},v1={sig}", secret)           # replayed/old
-    assert not verify_signature(payload, f"t={ts},v1=deadbeef", secret)
-
-
-def test_webhook_rejects_unsigned_requests():
-    r = client.post("/api/billing/webhook", content=b"{}", headers={"stripe-signature": "t=1,v1=bad"})
-    assert r.status_code == 400
-
-
-def test_webhook_upgrades_plan_idempotently(monkeypatch):
-    from app import billing
-    data = signup("billing@example.com")
-    org_id = data["organization_id"]
-    monkeypatch.setattr(billing.settings, "stripe_webhook_secret", "whsec_x")
-    event = {"id": "evt_upgrade_1", "type": "checkout.session.completed",
-             "data": {"object": {"client_reference_id": org_id, "metadata": {"plan": "pro"},
-                                 "customer": "cus_1", "subscription": "sub_1"}}}
-    body = json.dumps(event).encode()
-    ts = int(time.time())
-    import hashlib, hmac
-    sig = hmac.new(b"whsec_x", f"{ts}.".encode() + body, hashlib.sha256).hexdigest()
-    headers = {"stripe-signature": f"t={ts},v1={sig}", "content-type": "application/json"}
-    r1 = client.post("/api/billing/webhook", content=body, headers=headers)
-    r2 = client.post("/api/billing/webhook", content=body, headers=headers)
-    assert r1.json()["result"] == "plan set to pro"
-    assert r2.json()["result"] == "duplicate"
-    db = SessionLocal()
-    assert db.get(Organization, org_id).plan == "pro"
-    db.close()
-
-
-def test_free_plan_blocks_team_invites():
-    data = signup("limit@example.com")
+def test_workspace_has_no_subscription_member_cap():
+    data = signup("unlimited-members@example.com")
     r = client.post("/api/invitations", params={"org_id": data["organization_id"]}, headers=H(data["token"]),
                     json={"email": "friend@example.com", "role": "viewer"})
-    assert r.status_code == 402
+    assert r.status_code == 201, r.text
+    usage = client.get("/api/workspace/usage", params={"org_id": data["organization_id"]}, headers=H(data["token"]))
+    assert usage.status_code == 200
+    assert usage.json()["usage"]["members"] == 1
 
 
 # ---------- reports ----------
@@ -175,10 +135,6 @@ def test_invitation_flow_requires_matching_email(monkeypatch):
     monkeypatch.setattr("app.api.org_routes.send_email", lambda *a, **k: True)
     owner = signup("boss@example.com")
     org = owner["organization_id"]
-    db = SessionLocal()
-    db.query(Organization).filter_by(id=org).update({"plan": "agency"})
-    db.commit()
-    db.close()
     inv = client.post("/api/invitations", params={"org_id": org}, headers=H(owner["token"]),
                       json={"email": "dev@example.com", "role": "developer"})
     assert inv.status_code == 201, inv.text

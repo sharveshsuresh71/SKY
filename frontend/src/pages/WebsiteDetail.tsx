@@ -9,6 +9,7 @@ type Scan = {
 };
 type ScanDetail = {
   id: string; status: string; error: string | null; health_score: number | null; provisional: boolean;
+  pages_crawled: number; links_checked: number; broken_links: number;
   score_breakdown: { categories: Record<string, number | null>; provisional: boolean } | null;
   links: { source_url: string; destination_url: string; kind: string; status_code: number | null; classification: string; error: string | null }[];
   coverage?: { full: boolean; truncated: boolean; pages_crawled: number };
@@ -143,7 +144,7 @@ export default function WebsiteDetail() {
           {detail.data.coverage?.truncated && (
             <p className="panel small" role="note">
               Coverage limit reached at {detail.data.coverage.pages_crawled} page(s), the platform safety ceiling for a single scan.
-              Results cover those pages only. Contact support if you need this site scanned in full.
+              Results cover those pages only. Increase `CRAWL_HARD_LIMIT` in the backend deployment if your infrastructure can support a larger scan.
             </p>
           )}
           <section className="panel">
@@ -152,6 +153,10 @@ export default function WebsiteDetail() {
               <p className="muted small">Provisional: some categories were not measured and are excluded from the score.</p>
             )}
             <div className="stat-grid">
+              <div className="stat"><span className="muted">Pages crawled</span><strong>{detail.data.pages_crawled.toLocaleString()}</strong></div>
+              <div className="stat"><span className="muted">Links checked</span><strong>{detail.data.links_checked.toLocaleString()}</strong></div>
+              <div className="stat"><span className="muted">Broken links</span><strong>{detail.data.broken_links.toLocaleString()}</strong></div>
+              <div className="stat"><span className="muted">Open issues</span><strong>{detail.data.issues.filter((issue) => issue.status === "open").length}</strong></div>
               {Object.entries(detail.data.score_breakdown?.categories ?? {}).map(([k, v]) => (
                 <div key={k} className="stat">
                   <span className="muted">{CATEGORY_LABELS[k] ?? k}</span>
@@ -184,6 +189,8 @@ export default function WebsiteDetail() {
           <section className="panel">
             <h2>Links & resources checked</h2>
             {detail.data.links.length === 0 ? <p className="muted">No links were found on the homepage.</p> : (
+              <>
+              <p className="muted small">Showing up to 200 link destinations in this view. Total links checked for this website in this scan: {detail.data.links_checked.toLocaleString()}.</p>
               <div className="table-wrap">
                 <table>
                   <thead><tr><th>Destination</th><th>Type</th><th>Status</th><th>Result</th></tr></thead>
@@ -199,6 +206,7 @@ export default function WebsiteDetail() {
                   </tbody>
                 </table>
               </div>
+              </>
             )}
           </section>
         </>

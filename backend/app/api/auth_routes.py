@@ -47,5 +47,5 @@ def me(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     )
     return {
         "user": UserOut(id=user.id, email=user.email, name=user.name),
-        "organizations": [{"id": o.id, "name": o.name, "plan": o.plan, "role": m.role} for m, o in rows],
+        "organizations": [{"id": o.id, "name": o.name, "role": m.role} for m, o in rows],
     }

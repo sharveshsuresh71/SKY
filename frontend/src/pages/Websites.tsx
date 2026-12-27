@@ -8,6 +8,7 @@ import { Empty, ErrorBox, Loading } from "../components/States";
 type Site = {
   id: string; url: string; host: string; name: string; latest_score: number | null;
   latest_scan_status: string | null; latest_scan_at: string | null; open_issues: number;
+  pages_crawled: number; links_checked: number; broken_links: number; health_status: string;
 };
 
 export default function Websites() {
@@ -90,22 +91,33 @@ export default function Websites() {
         </Empty>
       )}
       {q.data && q.data.length > 0 && (
-        <div className="table-wrap">
-          <table>
-            <thead>
-              <tr><th>Website</th><th>Latest score</th><th>Open issues</th><th>Last scan</th></tr>
-            </thead>
-            <tbody>
-              {q.data.map((s) => (
-                <tr key={s.id}>
-                  <td><Link to={`/app/websites/${s.id}`}>{s.name || s.host}</Link><div className="muted small">{s.url}</div></td>
-                  <td>{s.latest_score ?? <span className="muted">Not scanned</span>}</td>
-                  <td>{s.open_issues}</td>
-                  <td>{s.latest_scan_at ? new Date(s.latest_scan_at).toLocaleString() : <span className="muted">—</span>}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+        <div className="site-grid">
+          {q.data.map((s) => (
+            <article className="site-card" key={s.id}>
+              <div className="row between">
+                <div className="site-heading">
+                  <Link to={`/app/websites/${s.id}`}><strong>{s.name || s.host}</strong></Link>
+                  <span className="muted small">{s.url}</span>
+                </div>
+                <span className={`badge ${s.health_status === "healthy" ? "low" : s.health_status === "warning" ? "medium" : s.health_status === "critical" ? "critical" : "informational"}`}>
+                  {s.health_status === "not_scanned" ? "Not scanned" : s.health_status}
+                </span>
+              </div>
+              <div className="site-score-row">
+                <div><span className="muted small">Health score</span><strong className="site-score">{s.latest_score ?? "—"}<small>/100</small></strong></div>
+                <div><span className="muted small">Open issues</span><strong className="site-metric">{s.open_issues}</strong></div>
+                <div><span className="muted small">Broken links</span><strong className="site-metric">{s.broken_links}</strong></div>
+              </div>
+              <div className="site-coverage">
+                <span>{s.pages_crawled.toLocaleString()} pages crawled</span>
+                <span>{s.links_checked.toLocaleString()} links checked</span>
+              </div>
+              <div className="row between site-footer">
+                <span className="muted small">{s.latest_scan_status === "queued" || s.latest_scan_status === "running" ? `Scan ${s.latest_scan_status}` : s.latest_scan_at ? `Last scan ${new Date(s.latest_scan_at).toLocaleString()}` : "No scan completed yet"}</span>
+                <Link className="btn secondary small" to={`/app/websites/${s.id}`}>View website health</Link>
+              </div>
+            </article>
+          ))}
         </div>
       )}
     </div>

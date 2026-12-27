@@ -39,14 +39,14 @@ def test_add_website_rejects_internal_address():
     assert r.status_code == 422
 
 
-def test_free_plan_allows_multiple_websites_and_org_isolation():
+def test_unlimited_websites_and_org_isolation():
     a = register("tenant-a@example.com")
     b = register("tenant-b@example.com")
     org_a = a["organization_id"]
     r = client.post("/api/websites", params={"org_id": org_a}, headers=auth(a["token"]), json={"url": "https://8.8.8.8"})
     assert r.status_code == 201, r.text
     site_id = r.json()["id"]
-    # Free workspaces have no website-count cap.
+    # Workspaces have no website-count cap.
     r2 = client.post("/api/websites", params={"org_id": org_a}, headers=auth(a["token"]), json={"url": "https://1.1.1.1"})
     assert r2.status_code == 201, r2.text
     listing_a = client.get("/api/websites", params={"org_id": org_a}, headers=auth(a["token"]))

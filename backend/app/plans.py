@@ -1,13 +1,19 @@
-"""Plan limits. A website limit of 0 means unlimited monitored websites.
-Scan volume and team size remain protected by plan quotas."""
+"""Legacy scanner configuration with no subscription tiers or quotas.
 
-PLANS: dict[str, dict[str, int]] = {
-    "free": {"websites": 0, "scans_per_day": 1000, "crawl_pages": 250000, "uptime_min_interval": 60, "members": 1},
-    "pro": {"websites": 0, "scans_per_day": 5000, "crawl_pages": 250000, "uptime_min_interval": 5, "members": 5},
-    "agency": {"websites": 0, "scans_per_day": 10000, "crawl_pages": 250000, "uptime_min_interval": 5, "members": 25},
-    "enterprise": {"websites": 0, "scans_per_day": 100000, "crawl_pages": 250000, "uptime_min_interval": 1, "members": 1000},
+The `plan` argument remains accepted by the legacy scanner interface for
+backwards compatibility, but it never changes website, scan, member or crawl
+settings. The page ceiling is an operational safety bound per scan.
+"""
+
+UNLIMITED = 2_000_000_000
+_WORKSPACE_LIMITS = {
+    "websites": 0,  # 0 means unlimited
+    "scans_per_day": UNLIMITED,
+    "crawl_pages": 250_000,
+    "uptime_min_interval": 1,
+    "members": 0,  # 0 means unlimited
 }
 
 
-def limits_for(plan: str) -> dict[str, int]:
-    return PLANS.get(plan, PLANS["free"])
+def limits_for(_legacy_plan: str = "") -> dict[str, int]:
+    return dict(_WORKSPACE_LIMITS)

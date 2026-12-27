@@ -1,5 +1,4 @@
 import hashlib
-import json
 import secrets
 from datetime import datetime, timedelta
 
@@ -9,18 +8,16 @@ from sqlalchemy.orm import Session
 
 from app.ai import get_provider
 from app.auth import get_current_user, membership_for, require_role
-from app.billing import apply_event, create_checkout_session, verify_signature
 from app.config import settings
 from app.db import get_db
 from app.models import (
     AuditLog, Invitation, Issue, Membership, Notification, NotificationPreference, Organization, Report, Scan, User, Website, utcnow,
 )
 from app.notify import send_email
-from app.plans import limits_for
 from app.ratelimit import client_key, limit
 from app.reports import scan_issues_csv, scan_pdf
 
-router = APIRouter(prefix="/api", tags=["team-alerts-reports-billing"])
+router = APIRouter(prefix="/api", tags=["team-alerts-reports"])
 ROLES = {"admin", "developer", "viewer"}
 
 
@@ -32,15 +29,15 @@ def _org_id(org_id: str = Query(..., min_length=36, max_length=36)) -> str:
     return org_id
 
 
-# ---------- plan ----------
+# ---------- workspace usage ----------
 
-@router.get("/plan")
-def plan_info(org_id: str = Depends(_org_id), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+@router.get("/workspace/usage")
+def workspace_usage(org_id: str = Depends(_org_id), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     membership_for(db, user, org_id)
-    org = db.get(Organization, org_id)
     used_sites = db.query(Website).filter(Website.organization_id == org_id, Website.deleted_at.is_(None)).count()
     members = db.query(Membership).filter_by(organization_id=org_id).count()
-    return {"plan": org.plan, "limits": limits_for(org.plan), "usage": {"websites": used_sites, "members": members}}
+    return {"usage": {"websites": used_sites, "members": members},
+            "policy": "No subscription plans or website/member count caps."}
 
 
 # ---------- team ----------
@@ -70,10 +67,6 @@ def invite(body: InviteIn, request: Request, org_id: str = Depends(_org_id),
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Role must be admin, developer or viewer.")
     limit(client_key(request, f"invite:{user.id}"), max_hits=20, window_seconds=3600)
     org = db.get(Organization, org_id)
-    members = db.query(Membership).filter_by(organization_id=org_id).count()
-    if members >= limits_for(org.plan)["members"]:
-        raise HTTPException(status.HTTP_402_PAYMENT_REQUIRED,
-                            f"Your {org.plan.title()} plan allows {limits_for(org.plan)['members']} member(s). Upgrade to invite your team.")
     email = body.email.lower()
     token = secrets.token_urlsafe(32)
     inv = Invitation(organization_id=org_id, email=email, role=body.role, token_hash=_hash(token),
@@ -101,9 +94,6 @@ def accept_invitation(body: AcceptIn, user: User = Depends(get_current_user), db
         # Only the invited address may accept, so a forwarded link is useless to others.
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Sign in with the email address this invitation was sent to.")
     if db.query(Membership).filter_by(organization_id=inv.organization_id, user_id=user.id).first() is None:
-        org = db.get(Organization, inv.organization_id)
-        if db.query(Membership).filter_by(organization_id=org.id).count() >= limits_for(org.plan)["members"]:
-            raise HTTPException(status.HTTP_402_PAYMENT_REQUIRED, "This workspace has reached its member limit.")
         db.add(Membership(organization_id=inv.organization_id, user_id=user.id, role=inv.role))
     inv.accepted_at = utcnow()
     db.add(AuditLog(organization_id=inv.organization_id, user_id=user.id, action="invitation.accepted", target=user.id))
@@ -301,33 +291,3 @@ def _aware(dt: datetime) -> datetime:
     return dt if dt.tzinfo else dt.replace(tzinfo=utcnow().tzinfo)
 
 
-# ---------- billing ----------
-
-class CheckoutIn(BaseModel):
-    plan: str
-
-
-@router.post("/billing/checkout")
-def checkout(body: CheckoutIn, org_id: str = Depends(_org_id), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    m = membership_for(db, user, org_id)
-    require_role(m, "owner")
-    if body.plan not in ("pro", "agency"):
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Choose pro or agency.")
-    org = db.get(Organization, org_id)
-    try:
-        url = create_checkout_session(org, body.plan,
-                                      success_url=f"{settings.app_base_url}/app/settings?billing=success",
-                                      cancel_url=f"{settings.app_base_url}/app/settings?billing=cancelled")
-    except RuntimeError as exc:
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc))
-    return {"url": url}
-
-
-@router.post("/billing/webhook")
-async def stripe_webhook(request: Request, db: Session = Depends(get_db)):
-    payload = await request.body()
-    if not verify_signature(payload, request.headers.get("stripe-signature", ""), settings.stripe_webhook_secret):
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Invalid signature.")
-    event = json.loads(payload)
-    result = apply_event(db, event)
-    return {"received": True, "result": result}

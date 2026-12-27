@@ -1,17 +1,15 @@
 import hashlib
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.auth import get_current_user, membership_for, require_role
 from app.ai import get_provider
 from app.db import get_db
-from app.plans import limits_for
 from app.queue import enqueue
-from app.models import AuditLog, Issue, LinkCheck, Membership, Organization, Scan, UptimeCheck, User, Website, utcnow
-from app.ratelimit import client_key, limit
+from app.models import AuditLog, Issue, LinkCheck, Membership, Scan, UptimeCheck, User, Website, utcnow
 from app.schemas import WebsiteIn, WebsiteOut
 from app.scanner.analysis import uptime_summary
 from app.scanner.jobs import run_scan_job
@@ -36,36 +34,37 @@ def list_websites(org_id: str = Depends(_org_id_from_query), user: User = Depend
     sites = db.query(Website).filter(Website.organization_id == org_id, Website.deleted_at.is_(None)).order_by(Website.created_at.desc()).all()
     out = []
     for s in sites:
+        latest_any = db.query(Scan).filter_by(website_id=s.id).order_by(Scan.created_at.desc()).first()
         latest = db.query(Scan).filter_by(website_id=s.id, status="completed").order_by(Scan.created_at.desc()).first()
         open_count = db.query(func.count(Issue.id)).filter(Issue.website_id == s.id, Issue.status == "open").scalar() or 0
         out.append(WebsiteOut(
             id=s.id, url=s.url, host=s.host, name=s.name, status=s.status, created_at=s.created_at,
             latest_score=latest.health_score if latest else None,
-            latest_scan_status=latest.status if latest else None,
-            latest_scan_at=latest.created_at if latest else None,
+            latest_scan_status=latest_any.status if latest_any else None,
+            latest_scan_at=latest_any.created_at if latest_any else None,
             open_issues=open_count,
+            pages_crawled=latest.pages_crawled if latest else 0,
+            links_checked=latest.links_checked if latest else 0,
+            broken_links=(db.query(func.count(LinkCheck.id)).filter(
+                LinkCheck.scan_id == latest.id, LinkCheck.classification == "broken", LinkCheck.kind != "resource"
+            ).scalar() or 0) if latest else 0,
+            health_status=("healthy" if latest and latest.health_score is not None and latest.health_score >= 80 else
+                           "warning" if latest and latest.health_score is not None and latest.health_score >= 50 else
+                           "critical" if latest and latest.health_score is not None else "not_scanned"),
         ))
     return out
 
 
 @router.post("/websites", response_model=WebsiteOut, status_code=201)
-def add_website(body: WebsiteIn, request: Request, org_id: str = Depends(_org_id_from_query),
+def add_website(body: WebsiteIn, org_id: str = Depends(_org_id_from_query),
                 user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     m = _org_for(db, user, org_id)
     require_role(m, "developer")
-    limit(client_key(request, "add-website"), max_hits=20, window_seconds=3600)
     try:
         normalized = normalize_url(body.url)
         validate_target(normalized)  # DNS + address checks before storing
     except UnsafeURL as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc))
-
-    org = db.get(Organization, org_id)
-    active = db.query(func.count(Website.id)).filter(Website.organization_id == org_id, Website.deleted_at.is_(None)).scalar() or 0
-    website_cap = limits_for(org.plan)["websites"]
-    if website_cap > 0 and active >= website_cap:
-        raise HTTPException(status.HTTP_402_PAYMENT_REQUIRED,
-                            f"Your {org.plan.title()} plan includes {website_cap} website(s). Upgrade to add more.")
 
     host = normalized.split("://", 1)[1].split("/", 1)[0].lower()
     existing = db.query(Website).filter_by(organization_id=org_id, url=normalized, deleted_at=None).first()
@@ -104,13 +103,11 @@ def delete_website(site_id: str, user: User = Depends(get_current_user), db: Ses
 
 
 @router.post("/websites/{site_id}/scan", status_code=202)
-def start_scan(site_id: str, request: Request,
+def start_scan(site_id: str,
                user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     site = _site_or_404(db, site_id)
     m = membership_for(db, user, site.organization_id)
     require_role(m, "developer")
-    org = db.get(Organization, site.organization_id)
-    limit(f"scan-org:{org.id}", max_hits=limits_for(org.plan)["scans_per_day"], window_seconds=86400)
     running = db.query(Scan).filter(Scan.website_id == site.id, Scan.status.in_(["queued", "running"])).first()
     if running:
         return {"scan_id": running.id, "status": running.status}
@@ -150,6 +147,10 @@ def get_scan(scan_id: str, user: User = Depends(get_current_user), db: Session =
         "summary": {k: v for k, v in (scan.summary or {}).items() if k not in ("robots_text", "homepage")},
         "website_profile": (scan.summary or {}).get("website_profile"),
         "pages_crawled": scan.pages_crawled,
+        "links_checked": scan.links_checked,
+        "broken_links": db.query(func.count(LinkCheck.id)).filter(
+            LinkCheck.scan_id == scan.id, LinkCheck.kind != "resource", LinkCheck.classification == "broken"
+        ).scalar() or 0,
         "coverage": {"full": not bool(((scan.summary or {}).get("crawl") or {}).get("truncated")),
                      "truncated": bool(((scan.summary or {}).get("crawl") or {}).get("truncated")),
                      "pages_crawled": scan.pages_crawled},
@@ -180,13 +181,10 @@ def update_website(site_id: str, body: dict, user: User = Depends(get_current_us
     site = _site_or_404(db, site_id)
     m = membership_for(db, user, site.organization_id)
     require_role(m, "developer")
-    org = db.get(Organization, site.organization_id)
     if "uptime_interval_minutes" in body:
         minutes = int(body["uptime_interval_minutes"])
-        floor = limits_for(org.plan)["uptime_min_interval"]
-        if minutes < floor:
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
-                                f"Your plan allows uptime checks every {floor} minute(s) or less often.")
+        if minutes < 1 or minutes > 10080:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Uptime interval must be between 1 minute and 7 days.")
         site.uptime_interval_minutes = minutes
     if "scan_interval_minutes" in body:
         site.scan_interval_minutes = max(60, int(body["scan_interval_minutes"]))

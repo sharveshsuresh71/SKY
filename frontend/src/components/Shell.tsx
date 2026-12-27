@@ -28,7 +28,7 @@ export default function Shell() {
         <div className="workspace">
           <span className="muted">Workspace</span>
           <strong>{org?.name ?? "—"}</strong>
-          <span className="muted">{org?.role} · {org?.plan} plan</span>
+          <span className="muted">{org?.role} · Website monitoring workspace</span>
         </div>
       </aside>
       <div className="main-col">

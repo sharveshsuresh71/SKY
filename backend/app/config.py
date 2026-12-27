@@ -34,11 +34,5 @@ class Settings(BaseSettings):
     gemini_api_key: str = ""
     gemini_model: str = "gemini-2.0-flash"
 
-    # Stripe billing. Leave empty to disable checkout.
-    stripe_secret_key: str = ""
-    stripe_webhook_secret: str = ""
-    stripe_price_pro: str = ""
-    stripe_price_agency: str = ""
-
 
 settings = Settings()

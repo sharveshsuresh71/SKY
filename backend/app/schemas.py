@@ -43,3 +43,7 @@ class WebsiteOut(BaseModel):
     latest_scan_status: str | None = None
     latest_scan_at: datetime | None = None
     open_issues: int = 0
+    pages_crawled: int = 0
+    links_checked: int = 0
+    broken_links: int = 0
+    health_status: str = "not_scanned"

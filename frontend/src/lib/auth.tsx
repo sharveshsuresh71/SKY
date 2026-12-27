@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, ReactNode } from "react";
 import { api, tokenStore } from "./api";
 
-export type Org = { id: string; name: string; plan: string; role: string };
+export type Org = { id: string; name: string; role: string };
 type Me = { user: { id: string; email: string; name: string }; organizations: Org[] };
 
 type AuthState = {
