@@ -36,7 +36,7 @@ export default function Settings() {
         {plan.data && (
           <>
             <p>Plan: <strong>{plan.data.plan}</strong></p>
-            <p className="muted small">Websites {plan.data.usage.websites} / {plan.data.limits.websites} · Members {plan.data.usage.members} / {plan.data.limits.members} · Scans per day {plan.data.limits.scans_per_day} · Crawl up to {plan.data.limits.crawl_pages} pages per scan</p>
+            <p className="muted small">Websites {plan.data.usage.websites} / {plan.data.limits.websites === 0 ? "Unlimited" : plan.data.limits.websites} · Members {plan.data.usage.members} / {plan.data.limits.members} · Scans per day {plan.data.limits.scans_per_day} · Crawl up to {plan.data.limits.crawl_pages} pages per scan</p>
             {isOwner && plan.data.plan === "free" && (
               <div className="row gap">
                 <button className="btn secondary small" onClick={() => checkout.mutate("pro")} disabled={checkout.isPending}>Upgrade to Pro</button>

@@ -69,3 +69,13 @@ See `docs/STAGING.md` for the verification checklist. The smoke test is `scripts
 - Reports are stored in the database and reused. Storage is not in S3 yet; large report volumes need object storage.
 - Redis, Stripe, and SMTP have not been run against live services. Work through `docs/STAGING.md` before production, then run `scripts/staging_smoke.py` against the staging API.
 - Audit logging records key actions only, and there is no admin console yet.
+
+## SKY Assistant
+
+The authenticated workspace includes **AI Assistant** (`/app/assistant`). Select a monitored website and ask about its purpose, latest health score, recent scan failures, open issues, uptime incidents, and recommended repairs. Answers are grounded in the website's stored SKY scan and monitoring evidence.
+
+To include recent public GitHub activity, paste a public repository URL such as `https://github.com/owner/repo` in the optional repository field. SKY retrieves up to five recent commits and available check-runs for the latest commit. Private repositories and authenticated GitHub access are not included in this release. GitHub's unauthenticated API rate limits apply.
+
+Configure `AI_PROVIDER=groq` with `GROQ_API_KEY` or `AI_PROVIDER=gemini` with `GEMINI_API_KEY` on the backend to enable model-generated assistant answers. Without a configured key (or if the provider is temporarily unavailable), SKY uses an evidence-based template response. Never place provider keys in the frontend.
+
+The website-count limit is disabled for all plans in this build. This means there is no app-enforced per-workspace website cap; scan quotas, rate limits, database capacity, and hosting resources still apply. SKY recommends fixes but does not edit third-party websites, push commits, or deploy changes.

@@ -15,6 +15,7 @@ export default function Websites() {
   const [params, setParams] = useSearchParams();
   const [showForm, setShowForm] = useState(params.get("new") === "1");
   const qc = useQueryClient();
+  const [bulkMessage, setBulkMessage] = useState<string | null>(null);
   const q = useQuery({
     queryKey: ["websites", org?.id],
     queryFn: () => api<Site[]>(`/api/websites?org_id=${org!.id}`),
@@ -31,6 +32,29 @@ export default function Websites() {
     },
   });
 
+  const scanAll = useMutation({
+    mutationFn: async () => {
+      const sites = q.data ?? [];
+      let started = 0;
+      let failed = 0;
+      // Queue in small batches so a large workspace does not flood the API/worker.
+      for (let i = 0; i < sites.length; i += 3) {
+        const batch = sites.slice(i, i + 3);
+        const results = await Promise.allSettled(batch.map((site) =>
+          api<{ scan_id: string }>(`/api/websites/${site.id}/scan`, { method: "POST" })
+        ));
+        started += results.filter((r) => r.status === "fulfilled").length;
+        failed += results.length - results.filter((r) => r.status === "fulfilled").length;
+      }
+      return { started, failed };
+    },
+    onSuccess: ({ started, failed }) => {
+      setBulkMessage(`Scan requests sent for ${started} website(s)${failed ? `; ${failed} could not be queued` : ""}.`);
+      qc.invalidateQueries({ queryKey: ["websites"] });
+    },
+    onError: (error) => setBulkMessage(error instanceof Error ? error.message : "Could not start scans."),
+  });
+
   function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const f = new FormData(e.currentTarget);
@@ -41,8 +65,12 @@ export default function Websites() {
     <div className="stack">
       <div className="row between">
         <h1>Websites</h1>
-        <button className="btn primary" onClick={() => setShowForm((v) => !v)}>{showForm ? "Cancel" : "Add website"}</button>
+        <div className="row gap">
+          {q.data && q.data.length > 0 && <button className="btn secondary" onClick={() => { setBulkMessage(null); scanAll.mutate(); }} disabled={scanAll.isPending}>{scanAll.isPending ? "Queueing scans…" : "Scan all websites"}</button>}
+          <button className="btn primary" onClick={() => setShowForm((v) => !v)}>{showForm ? "Cancel" : "Add website"}</button>
+        </div>
       </div>
+      {bulkMessage && <p className="muted small" role="status">{bulkMessage}</p>}
 
       {showForm && (
         <form className="panel form-inline" onSubmit={submit}>
@@ -50,7 +78,7 @@ export default function Websites() {
           <label>Name (optional)<input name="name" placeholder="Marketing site" /></label>
           <button className="btn primary" disabled={add.isPending}>{add.isPending ? "Checking address…" : "Add website"}</button>
           {add.error && <p className="form-error" role="alert">{(add.error as ApiError).message}</p>}
-          <p className="muted small">Your Free workspace can monitor up to 25 websites. Add only sites you own or are authorized to monitor; private and internal addresses are blocked.</p>
+          <p className="muted small">Monitor as many websites as you need. Add only sites you own or are authorized to monitor; private and internal addresses are blocked.</p>
         </form>
       )}
 

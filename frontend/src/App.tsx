@@ -11,6 +11,7 @@ import Settings from "./pages/Settings";
 import Alerts from "./pages/Alerts";
 import Team from "./pages/Team";
 import Invite from "./pages/Invite";
+import Assistant from "./pages/Assistant";
 import { useAuth } from "./lib/auth";
 import { Loading } from "./components/States";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -36,6 +37,7 @@ export default function App() {
         <Route path="/app" element={<Protected><Shell /></Protected>}>
           <Route index element={<Dashboard />} />
           <Route path="websites" element={<Websites />} />
+          <Route path="assistant" element={<Assistant />} />
           <Route path="websites/:id" element={<WebsiteDetail />} />
           <Route path="issues" element={<Issues />} />
           <Route path="alerts" element={<Alerts />} />

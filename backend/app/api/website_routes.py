@@ -6,6 +6,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.auth import get_current_user, membership_for, require_role
+from app.ai import get_provider
 from app.db import get_db
 from app.plans import limits_for
 from app.queue import enqueue
@@ -61,9 +62,10 @@ def add_website(body: WebsiteIn, request: Request, org_id: str = Depends(_org_id
 
     org = db.get(Organization, org_id)
     active = db.query(func.count(Website.id)).filter(Website.organization_id == org_id, Website.deleted_at.is_(None)).scalar() or 0
-    if active >= limits_for(org.plan)["websites"]:
+    website_cap = limits_for(org.plan)["websites"]
+    if website_cap > 0 and active >= website_cap:
         raise HTTPException(status.HTTP_402_PAYMENT_REQUIRED,
-                            f"Your {org.plan.title()} plan includes {limits_for(org.plan)['websites']} website(s). Upgrade to add more.")
+                            f"Your {org.plan.title()} plan includes {website_cap} website(s). Upgrade to add more.")
 
     host = normalized.split("://", 1)[1].split("/", 1)[0].lower()
     existing = db.query(Website).filter_by(organization_id=org_id, url=normalized, deleted_at=None).first()
@@ -284,3 +286,23 @@ def update_issue(issue_id: str, status_value: str = Query(..., alias="status"), 
     db.add(AuditLog(organization_id=site.organization_id, user_id=user.id, action=f"issue.{status_value}", target=issue.id))
     db.commit()
     return {"id": issue.id, "status": issue.status}
+
+
+@router.post("/issues/{issue_id}/explain")
+def explain_issue(issue_id: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    issue = db.get(Issue, issue_id)
+    if issue is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Not found.")
+    site = _site_or_404(db, issue.website_id)
+    membership_for(db, user, site.organization_id)
+    if not issue.ai_explanation:
+        payload = {"title": issue.title, "severity": issue.severity, "category": issue.category,
+                   "affected_url": issue.affected_url, "detail": issue.detail,
+                   "evidence": issue.evidence, "recommended_fix": issue.recommended_fix}
+        try:
+            issue.ai_explanation = get_provider().explain(payload)
+            db.commit()
+        except Exception:
+            db.rollback()
+            return {"explanation": f"{issue.detail}\n\nRecommended next step: {issue.recommended_fix}"}
+    return {"explanation": issue.ai_explanation}

@@ -39,16 +39,18 @@ def test_add_website_rejects_internal_address():
     assert r.status_code == 422
 
 
-def test_free_plan_limit_and_org_isolation():
+def test_free_plan_allows_multiple_websites_and_org_isolation():
     a = register("tenant-a@example.com")
     b = register("tenant-b@example.com")
     org_a = a["organization_id"]
     r = client.post("/api/websites", params={"org_id": org_a}, headers=auth(a["token"]), json={"url": "https://8.8.8.8"})
     assert r.status_code == 201, r.text
     site_id = r.json()["id"]
-    # Free plan: second website is refused.
+    # Free workspaces have no website-count cap.
     r2 = client.post("/api/websites", params={"org_id": org_a}, headers=auth(a["token"]), json={"url": "https://1.1.1.1"})
-    assert r2.status_code == 402
+    assert r2.status_code == 201, r2.text
+    listing_a = client.get("/api/websites", params={"org_id": org_a}, headers=auth(a["token"]))
+    assert len(listing_a.json()) == 2
     # Another tenant cannot read it.
     peek = client.get(f"/api/websites/{site_id}", headers=auth(b["token"]))
     assert peek.status_code == 404

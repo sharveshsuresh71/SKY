@@ -6,6 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.auth_routes import router as auth_router
 from app.api.org_routes import router as org_router
 from app.api.website_routes import router as website_router
+from app.api.assistant_routes import router as assistant_router
 from app.config import settings
 
 
@@ -25,6 +26,7 @@ app.add_middleware(
 )
 app.include_router(auth_router)
 app.include_router(website_router)
+app.include_router(assistant_router)
 app.include_router(org_router)
 
 
