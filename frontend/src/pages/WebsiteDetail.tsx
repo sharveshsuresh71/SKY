@@ -14,6 +14,7 @@ type ScanDetail = {
   coverage?: { full: boolean; truncated: boolean; pages_crawled: number };
   progress?: { pages_checked: number; pages_queued: number; links_checked: number; links_pending: number };
   phase?: string;
+  website_profile?: { site_type: string; purpose: string; confidence: string; title: string; meta_description: string; main_headings: string[]; evidence_terms: string[]; note: string } | null;
   issues: { id: string; title: string; severity: string; status: string; affected_url: string; detail: string; recommended_fix: string }[];
 };
 
@@ -120,6 +121,20 @@ export default function WebsiteDetail() {
 
       {detail.data?.status === "completed" && (
         <>
+          {detail.data.website_profile && (
+            <section className="panel">
+              <h2>What this website does</h2>
+              <div className="row between">
+                <strong>{detail.data.website_profile.site_type}</strong>
+                <span className="badge">{detail.data.website_profile.confidence} confidence</span>
+              </div>
+              <p>{detail.data.website_profile.purpose}</p>
+              {detail.data.website_profile.title && <p className="muted small">Homepage title: {detail.data.website_profile.title}</p>}
+              {detail.data.website_profile.meta_description && <p className="small">{detail.data.website_profile.meta_description}</p>}
+              {detail.data.website_profile.main_headings.length > 0 && <p className="muted small">Topics detected: {detail.data.website_profile.main_headings.join(" · ")}</p>}
+              <p className="muted small">{detail.data.website_profile.note}</p>
+            </section>
+          )}
           {detail.data.coverage?.full && (
             <p className="panel small" role="note">
               Full coverage: {detail.data.coverage.pages_crawled} reachable page(s) on this site were checked.
@@ -159,6 +174,7 @@ export default function WebsiteDetail() {
                     <p className="muted small">{i.affected_url}</p>
                     <p>{i.detail}</p>
                     <p className="small"><em>Suggested fix:</em> {i.recommended_fix}</p>
+                    <IssueExplanation issueId={i.id} />
                   </li>
                 ))}
               </ul>
@@ -203,6 +219,30 @@ export default function WebsiteDetail() {
           <p className="small"><Link to="/app/issues">View all issues</Link></p>
         </section>
       )}
+    </div>
+  );
+}
+
+
+function IssueExplanation({ issueId }: { issueId: string }) {
+  const [explanation, setExplanation] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  async function explain() {
+    setBusy(true);
+    try {
+      const result = await api<{ explanation: string }>(`/api/issues/${issueId}/explain`, { method: "POST" });
+      setExplanation(result.explanation);
+    } catch (error) {
+      setExplanation(error instanceof ApiError ? error.message : "Could not explain this issue.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="stack small">
+      {explanation === null ? (
+        <button className="btn secondary small" onClick={explain} disabled={busy}>{busy ? "Analyzing…" : "Explain impact and repair"}</button>
+      ) : <p className="small">{explanation}</p>}
     </div>
   );
 }

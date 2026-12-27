@@ -29,7 +29,7 @@ def html(links=(), title=None, desc="d", canonical=True, h1=1):
             + "".join(f'<a href="{l}">l</a>' for l in links) + "</body></html>")
 
 
-def make_site(monkeypatch, pages, robots=None, *, status_overrides=None):
+def make_site(monkeypatch, pages, robots=None, *, status_overrides=None, sitemap_xml=None):
     """pages: path -> html string. Anything else is a 404. Records every URL fetched."""
     fetched: list[str] = []
     overrides = status_overrides or {}
@@ -43,8 +43,9 @@ def make_site(monkeypatch, pages, robots=None, *, status_overrides=None):
             return FetchResult(url=url, status=200, final_url=url, elapsed_ms=5,
                                headers={"content-type": "text/plain"}, body=robots.encode())
         if path == "/sitemap.xml":
+            body = sitemap_xml.encode() if sitemap_xml is not None else b"<urlset></urlset>"
             return FetchResult(url=url, status=200, final_url=url, elapsed_ms=5,
-                               headers={"content-type": "application/xml"}, body=b"<urlset></urlset>")
+                               headers={"content-type": "application/xml"}, body=body)
         if path in overrides:
             return FetchResult(url=url, status=overrides[path], final_url=url, elapsed_ms=5)
         body = pages.get(path)
@@ -120,6 +121,16 @@ def test_full_site_is_crawled_completely_across_many_batches(monkeypatch):
     assert scan.pages_crawled == n + 1
     assert scan.summary["crawl"]["truncated"] is False
     assert scan.summary["crawl"]["coverage"] == "full"
+
+
+def test_sitemap_urls_are_crawled_even_when_not_linked_from_homepage(monkeypatch):
+    pages = {"/": html(), "/hidden-from-nav": html(title="Sitemap page")}
+    sitemap = "<urlset><url><loc>https://8.8.8.8/hidden-from-nav</loc></url></urlset>"
+    fetched = make_site(monkeypatch, pages, sitemap_xml=sitemap)
+    sid, _, _ = new_scan("sitemap-seed@example.com")
+    run_to_end(sid)
+    assert any(u.endswith("/hidden-from-nav") for u in fetched)
+    assert load(sid).pages_crawled == 2
 
 
 def test_deep_pages_are_reached_with_no_depth_limit(monkeypatch):

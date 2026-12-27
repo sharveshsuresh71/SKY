@@ -260,7 +260,7 @@ def _fail(db, scan_id: str, message: str) -> None:
 
 
 def run_scan_job(scan_id: str) -> None:
-    """Runs one step, then queues the next. Without Redis it loops in-process."""
+    """Runs one step, then queues the next. Without Redis it loops in its worker thread."""
     while True:
         if advance(scan_id):
             return

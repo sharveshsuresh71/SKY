@@ -146,6 +146,7 @@ def get_scan(scan_id: str, user: User = Depends(get_current_user), db: Session =
         "health_score": scan.health_score, "provisional": scan.provisional,
         "score_breakdown": scan.score_breakdown,
         "summary": {k: v for k, v in (scan.summary or {}).items() if k not in ("robots_text", "homepage")},
+        "website_profile": (scan.summary or {}).get("website_profile"),
         "pages_crawled": scan.pages_crawled,
         "coverage": {"full": not bool(((scan.summary or {}).get("crawl") or {}).get("truncated")),
                      "truncated": bool(((scan.summary or {}).get("crawl") or {}).get("truncated")),

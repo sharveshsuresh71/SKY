@@ -78,3 +78,25 @@ def test_several_issues_from_one_source_are_all_saved():
     db.commit()
     assert db.query(Issue).filter_by(website_id=site["id"]).count() == 4
     db.close()
+
+
+def test_homepage_profile_identifies_ecommerce_from_visible_evidence():
+    from app.scanner.analysis import analyze_html, describe_website
+
+    html = """<html><head><title>Northstar Store</title>
+    <meta name='description' content='Shop outdoor equipment online'></head>
+    <body><h1>Shop outdoor gear</h1><p>Add to cart and checkout securely.</p></body></html>"""
+    page = analyze_html("https://example.com", html)
+    profile = describe_website(page["title"], page["meta_description"], page["headings"], page["text_sample"])
+
+    assert profile["site_type"] == "E-commerce"
+    assert "sell products" in profile["purpose"]
+    assert profile["confidence"] == "high"
+
+
+def test_homepage_profile_does_not_claim_specific_purpose_without_signals():
+    from app.scanner.analysis import describe_website
+
+    profile = describe_website("Welcome", "", [], "Welcome to our website")
+    assert profile["confidence"] == "low"
+    assert profile["site_type"] == "Business / Informational website"

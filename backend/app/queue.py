@@ -1,8 +1,10 @@
 """Job queue. With REDIS_URL set, jobs go to RQ and run in `python -m app.worker`.
-Without it (development and tests), jobs run inline so the app still works."""
+Without it, jobs run in a background thread so HTTP requests stay responsive."""
 
 import logging
 from collections.abc import Callable
+from threading import Thread
+import uuid
 
 from app.config import settings
 
@@ -23,7 +25,20 @@ def _get_queue():
 def enqueue(func: Callable, *args, **kwargs) -> str:
     q = _get_queue()
     if q is None:
-        func(*args, **kwargs)
-        return "inline"
-    job = q.enqueue(func, *args, job_timeout=900, result_ttl=3600, **kwargs)
-    return job.id
+        return _enqueue_thread(func, *args, **kwargs)
+    try:
+        job = q.enqueue(func, *args, job_timeout=900, result_ttl=3600, **kwargs)
+        return job.id
+    except Exception:
+        # Keep scans usable if Redis is configured but temporarily unavailable.
+        log.exception("Redis enqueue failed; falling back to a background thread")
+        return _enqueue_thread(func, *args, **kwargs)
+
+
+def _enqueue_thread(func: Callable, *args, **kwargs) -> str:
+    # Never run a full-site crawl inside the HTTP request. It can exceed proxy
+    # timeouts and make the Scan button appear broken.
+    job_id = str(uuid.uuid4())
+    thread = Thread(target=func, args=args, kwargs=kwargs, name=f"sky-job-{job_id[:8]}", daemon=True)
+    thread.start()
+    return job_id

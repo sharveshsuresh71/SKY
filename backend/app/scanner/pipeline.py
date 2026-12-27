@@ -10,6 +10,7 @@ exceeds it, the scan says so instead of silently stopping."""
 
 import asyncio
 import functools
+import xml.etree.ElementTree as ET
 from urllib.parse import urljoin, urlsplit
 from urllib.robotparser import RobotFileParser
 
@@ -17,7 +18,7 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.models import CrawlPage, LinkCheck, Scan, Website, utcnow
-from app.scanner.analysis import SECURITY_HEADERS, analyze_html, classify_status, compute_score, seo_checks
+from app.scanner.analysis import SECURITY_HEADERS, analyze_html, classify_status, compute_score, seo_checks, describe_website
 from app.scanner.crawler import ASSET_EXTENSIONS, normalize
 from app.scanner.tls import check_tls
 from app.security.fetcher import FetchResult, safe_fetch
@@ -120,13 +121,17 @@ def _record(db: Session, scan: Scan, row: CrawlPage, res: FetchResult, ctx: dict
     row.fetched_at = utcnow()
     row.state = "done" if res.status is not None else "failed"
     ctype = res.headers.get("content-type", "")
-    if res.status is not None and 200 <= res.status < 300 and "html" in ctype:
+    if res.status is not None and 200 <= res.status < 300 and ("html" in ctype.lower() or "xhtml" in ctype.lower()):
         a = analyze_html(row.final_url, res.body.decode("utf-8", errors="replace"))
         row.is_html = True
         row.title = a["title"][:500]
         row.has_meta_description = bool(a["meta_description"])
         row.canonical = a["canonical"][:2048]
         row.h1_count = a["h1_count"]
+        if row.depth == 0:
+            scan.summary = {**(scan.summary or {}), "website_profile": describe_website(
+                a["title"], a["meta_description"], a.get("headings", []), a.get("text_sample", "")
+            )}
         ctx["page_url"] = row.final_url
         _discover(db, scan, row.depth, a, ctx)
 
@@ -171,12 +176,54 @@ def start(db: Session, scan: Scan) -> None:
         scan.phase = "finalize"  # unreachable: finalize reports it
         return
     ctx = _ctx(scan)
+    # Treat only www/non-www redirects as the same site. Do not silently expand
+    # the crawl to an unrelated host reached through a cross-domain redirect.
+    final_host = (urlsplit(base).hostname or target.host).lower()
+    original_root = target.host.removeprefix("www.")
+    final_root = final_host.removeprefix("www.")
+    if final_root == original_root:
+        final_target = validate_target(base)
+        ctx["host"] = final_host
+        scan.summary = {**scan.summary, "host": final_target.host, "scheme": final_target.scheme,
+                        "port": final_target.port, "ip": final_target.ip}
+    else:
+        ctx["host"] = target.host
     row = CrawlPage(scan_id=scan.id, url=base, url_key=normalize(base), depth=0, state="queued")
     row.url = base
     ctx["crawl"]["pages_total"] += 1
     db.add(row)
     db.flush()
     _record(db, scan, row, home, ctx)
+    # Use sitemap URLs as additional discovery seeds; many production sites do not
+    # expose every important page through homepage navigation.
+    if sitemap_ok:
+        try:
+            root = ET.fromstring(sitemap.body[:2_000_000])
+            locs = [el.text.strip() for el in root.iter() if el.tag.rsplit("}", 1)[-1].lower() == "loc" and el.text]
+            candidates: dict[str, str] = {}
+            for loc in locs:
+                parts = urlsplit(loc)
+                if (parts.scheme in ("http", "https") and (parts.hostname or "").lower() == ctx["host"]
+                        and _crawlable(loc, ctx["host"]) and _allowed(robots_text, loc)):
+                    candidates.setdefault(normalize(loc), loc)
+            candidate_keys = list(candidates)
+            existing_keys: set[str] = set()
+            for offset in range(0, len(candidate_keys), IN_CHUNK):
+                chunk = candidate_keys[offset:offset + IN_CHUNK]
+                existing_keys.update(k for (k,) in db.query(CrawlPage.url_key).filter(
+                    CrawlPage.scan_id == scan.id, CrawlPage.url_key.in_(chunk)).all())
+            for key, loc in candidates.items():
+                if key in existing_keys:
+                    continue
+                if ctx["crawl"]["pages_total"] < settings.crawl_hard_limit:
+                    db.add(CrawlPage(scan_id=scan.id, url=loc, url_key=key, depth=1, state="queued"))
+                    ctx["crawl"]["pages_total"] += 1
+                else:
+                    ctx["crawl"]["truncated"] = True
+                    ctx["crawl"]["links_not_followed"] += 1
+        except (ET.ParseError, ValueError):
+            # A malformed sitemap should not fail an otherwise usable homepage scan.
+            pass
     scan.summary = {**scan.summary, "crawl": ctx["crawl"]}
     scan.phase = "crawl"
 

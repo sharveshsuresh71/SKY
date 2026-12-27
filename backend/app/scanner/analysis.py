@@ -18,7 +18,7 @@ def same_host(a: str, b: str) -> bool:
 
 def analyze_html(base_url: str, html: str) -> dict:
     soup = BeautifulSoup(html, "lxml")
-    title = (soup.title.string or "").strip() if soup.title else ""
+    title = soup.title.get_text(" ", strip=True) if soup.title else ""
     meta_desc_tag = soup.find("meta", attrs={"name": "description"})
     meta_description = (meta_desc_tag.get("content") or "").strip() if meta_desc_tag else ""
     canonical_tag = soup.find("link", rel=lambda v: v and "canonical" in [x.lower() for x in (v if isinstance(v, list) else [v])])
@@ -57,8 +57,47 @@ def analyze_html(base_url: str, html: str) -> dict:
         "meta_description": meta_description,
         "canonical": canonical,
         "h1_count": len(soup.find_all("h1")),
+        "headings": [h.get_text(" ", strip=True)[:180] for h in soup.find_all(["h1", "h2"])[:12] if h.get_text(" ", strip=True)],
+        "text_sample": " ".join(soup.get_text(" ", strip=True).split())[:5000],
         "links": links,
         "resources": resources,
+    }
+
+
+def describe_website(title: str, description: str, headings: list[str], text_sample: str) -> dict:
+    """Infer a plain-language site purpose from visible homepage evidence only."""
+    corpus = " ".join([title, description, *headings, text_sample]).lower()
+    rules = [
+        ("E-commerce", ("add to cart", "shopping cart", "checkout", "shop now", "product price", "buy now"), "This website appears to sell products or accept online orders."),
+        ("SaaS / Web application", ("sign in", "dashboard", "get started", "workspace", "subscription", "free trial", "create account"), "This website appears to provide an online software product or web application."),
+        ("Documentation", ("documentation", "api reference", "getting started", "installation", "developer guide"), "This website appears to provide product or developer documentation."),
+        ("Blog / Publication", ("latest articles", "blog", "read more", "published", "author"), "This website appears to publish articles, updates, or editorial content."),
+        ("News / Media", ("breaking news", "latest news", "newsroom", "live updates", "reporting"), "This website appears to publish news or media coverage."),
+        ("Education", ("courses", "lessons", "enroll", "students", "learning", "curriculum"), "This website appears to provide educational content, courses, or learning resources."),
+        ("Portfolio", ("portfolio", "selected work", "my projects", "case studies", "hire me"), "This website appears to showcase a person’s work, projects, or professional services."),
+        ("Community", ("community", "forum", "discussions", "members", "join the conversation"), "This website appears to host a community or discussion space."),
+        ("Nonprofit / Cause", ("donate", "volunteer", "our mission", "make a difference", "nonprofit"), "This website appears to support a cause, nonprofit, or community initiative."),
+    ]
+    scored = []
+    for label, terms, purpose in rules:
+        hits = [term for term in terms if term in corpus]
+        if hits:
+            scored.append((len(hits), label, purpose, hits))
+    scored.sort(reverse=True)
+    if scored:
+        score, label, purpose, hits = scored[0]
+        confidence = "high" if score >= 3 else "medium" if score == 2 else "low"
+        signals = hits[:5]
+    else:
+        label = "Business / Informational website"
+        purpose = "This appears to be an informational or business website. Its exact purpose is not clear from the publicly visible homepage text."
+        confidence = "low"
+        signals = []
+    return {
+        "site_type": label, "purpose": purpose, "confidence": confidence,
+        "title": title[:300], "meta_description": description[:500],
+        "main_headings": headings[:8], "evidence_terms": signals,
+        "note": "Automated estimate based on publicly visible homepage content; verify with the site owner."
     }
 
 

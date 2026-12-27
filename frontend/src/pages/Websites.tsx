@@ -50,7 +50,7 @@ export default function Websites() {
           <label>Name (optional)<input name="name" placeholder="Marketing site" /></label>
           <button className="btn primary" disabled={add.isPending}>{add.isPending ? "Checking address…" : "Add website"}</button>
           {add.error && <p className="form-error" role="alert">{(add.error as ApiError).message}</p>}
-          <p className="muted small">Only add sites you own or are authorized to monitor. SKY blocks private and internal addresses.</p>
+          <p className="muted small">Your Free workspace can monitor up to 25 websites. Add only sites you own or are authorized to monitor; private and internal addresses are blocked.</p>
         </form>
       )}
 
